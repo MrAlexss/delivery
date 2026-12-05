@@ -1,102 +1,416 @@
-"""Persistência SQLite com Repository e Proxy."""
-import json
-import sqlite3
-from pathlib import Path
-from typing import Optional
-from .domain import ItemPedido, Pedido, Restaurante, Produto, StatusPedido
+from __future__ import annotations
 
-DB_PATH = Path(__file__).resolve().parent / "delivery.db"
+import time
+from typing import Protocol
+
+from .domain import (
+    Usuario,
+    Restaurante,
+    ItemCardapio,
+    Pedido,
+    Entregador
+)
 
 
-class SQLiteRepository:
-    def __init__(self, db_path: Path = DB_PATH):
-        self.db_path = db_path
-        self._inicializar()
+# =========================================================
+# INTERFACES DOS REPOSITORIES
+# Interface Segregation
+# =========================================================
 
-    def _conectar(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+class LeitorUsuario(Protocol):
 
-    def _inicializar(self):
-        with self._conectar() as conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS restaurantes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT NOT NULL,
-                categoria TEXT NOT NULL, endereco TEXT NOT NULL)""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS produtos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, restaurante_id INTEGER NOT NULL,
-                nome TEXT NOT NULL, descricao TEXT NOT NULL, preco REAL NOT NULL,
-                promocional INTEGER NOT NULL DEFAULT 0, disponivel INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY(restaurante_id) REFERENCES restaurantes(id))""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS pedidos (
-                id TEXT PRIMARY KEY, cliente TEXT NOT NULL, itens TEXT NOT NULL,
-                pagamento TEXT NOT NULL, status TEXT NOT NULL, primeira_compra INTEGER NOT NULL,
-                subtotal REAL NOT NULL, desconto REAL NOT NULL, total REAL NOT NULL)""")
+    def buscar_por_id(
+        self,
+        usuario_id: str
+    ) -> Usuario | None:
+        ...
 
-    def listar_restaurantes(self) -> list[Restaurante]:
-        with self._conectar() as conn:
-            rows = conn.execute("SELECT * FROM restaurantes ORDER BY nome").fetchall()
-            restaurantes = []
-            for row in rows:
-                produtos = conn.execute("SELECT * FROM produtos WHERE restaurante_id=? AND disponivel=1", (row["id"],)).fetchall()
-                restaurantes.append(Restaurante(row["id"], row["nome"], row["categoria"], row["endereco"], [
-                    Produto(p["id"], p["restaurante_id"], p["nome"], p["descricao"], p["preco"], bool(p["promocional"]), bool(p["disponivel"])) for p in produtos
-                ]))
-            return restaurantes
+    def buscar_por_email(
+        self,
+        email: str
+    ) -> Usuario | None:
+        ...
 
-    def buscar_produto(self, produto_id: int) -> Optional[Produto]:
-        with self._conectar() as conn:
-            row = conn.execute("SELECT * FROM produtos WHERE id=? AND disponivel=1", (produto_id,)).fetchone()
-            if not row: return None
-            return Produto(row["id"], row["restaurante_id"], row["nome"], row["descricao"], row["preco"], bool(row["promocional"]), bool(row["disponivel"]))
 
-    def salvar_pedido(self, pedido: Pedido) -> None:
-        itens_json = json.dumps([item.__dict__ for item in pedido.itens], ensure_ascii=False)
-        with self._conectar() as conn:
-            conn.execute("INSERT INTO pedidos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
-                pedido.id, pedido.cliente, itens_json, pedido.pagamento, pedido.status.value,
-                int(pedido.primeira_compra), pedido.subtotal, pedido.desconto, pedido.total))
+class EscritorUsuario(Protocol):
 
-    def atualizar_pedido(self, pedido: Pedido) -> None:
-        with self._conectar() as conn:
-            conn.execute("UPDATE pedidos SET status=?, desconto=?, total=? WHERE id=?", (pedido.status.value, pedido.desconto, pedido.total, pedido.id))
+    def salvar(
+        self,
+        usuario: Usuario
+    ) -> None:
+        ...
 
-    def listar_pedidos(self, cliente: Optional[str] = None):
-        with self._conectar() as conn:
-            if cliente:
-                rows = conn.execute("SELECT * FROM pedidos WHERE cliente=? ORDER BY rowid DESC", (cliente,)).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM pedidos ORDER BY rowid DESC").fetchall()
-            return [dict(row) for row in rows]
 
-    def buscar_pedido(self, pedido_id: str):
-        with self._conectar() as conn:
-            row = conn.execute("SELECT * FROM pedidos WHERE id=?", (pedido_id,)).fetchone()
-            return dict(row) if row else None
+class LeitorCatalogo(Protocol):
 
-    def seed(self):
-        """Inclui dados demonstrativos apenas se ainda não houver restaurantes."""
-        with self._conectar() as conn:
-            if conn.execute("SELECT COUNT(*) FROM restaurantes").fetchone()[0]: return
-            restaurantes = [
-                ("Cantina da Praça", "Brasileira", "Rua Central, 100"),
-                ("Pizzaria Bella", "Pizza", "Av. Principal, 250"),
-            ]
-            conn.executemany("INSERT INTO restaurantes(nome,categoria,endereco) VALUES(?,?,?)", restaurantes)
-            produtos = [
-                (1, "Prato feito", "Arroz, feijão, carne e salada", 25.0, 0),
-                (1, "Suco natural", "Suco de laranja 300 ml", 8.0, 0),
-                (1, "Sobremesa do dia", "Sobremesa em promoção", 10.0, 1),
-                (2, "Pizza muçarela", "Pizza tamanho família", 65.0, 0),
-                (2, "Pizza calabresa", "Pizza tamanho família", 70.0, 0),
-            ]
-            conn.executemany("INSERT INTO produtos(restaurante_id,nome,descricao,preco,promocional) VALUES(?,?,?,?,?)", produtos)
+    def listar_restaurantes(self):
+        ...
 
+    def buscar_restaurantes(
+        self,
+        texto: str
+    ):
+        ...
+
+    def buscar_produtos(
+        self,
+        texto: str
+    ):
+        ...
+
+    def listar_cardapio(
+        self,
+        restaurante_id: str
+    ):
+        ...
+
+    def buscar_item(
+        self,
+        item_id: str
+    ):
+        ...
+
+
+class EscritorCatalogo(Protocol):
+
+    def salvar_restaurante(
+        self,
+        restaurante: Restaurante
+    ):
+        ...
+
+    def salvar_item(
+        self,
+        item: ItemCardapio
+    ):
+        ...
+
+
+class LeitorPedido(Protocol):
+
+    def buscar(
+        self,
+        pedido_id: str
+    ):
+        ...
+
+    def listar_por_usuario(
+        self,
+        usuario_id: str
+    ):
+        ...
+
+    def buscar_por_idempotencia(
+        self,
+        chave: str
+    ):
+        ...
+
+
+class EscritorPedido(Protocol):
+
+    def salvar(
+        self,
+        pedido: Pedido
+    ):
+        ...
+
+
+class RepositorioEntregador(Protocol):
+
+    def buscar(
+        self,
+        entregador_id: str
+    ):
+        ...
+
+    def listar(self):
+        ...
+
+    def salvar(
+        self,
+        entregador: Entregador
+    ):
+        ...
+
+
+# =========================================================
+# REPOSITÓRIO DE USUÁRIOS EM MEMÓRIA
+# =========================================================
+
+class RepositorioUsuarioMemoria:
+
+    def __init__(self):
+
+        self.usuarios = {}
+
+    def salvar(self, usuario):
+
+        self.usuarios[
+            usuario.id
+        ] = usuario
+
+    def buscar_por_id(
+        self,
+        usuario_id
+    ):
+
+        return self.usuarios.get(
+            usuario_id
+        )
+
+    def buscar_por_email(
+        self,
+        email
+    ):
+
+        for usuario in (
+            self.usuarios.values()
+        ):
+
+            if usuario.email == email:
+                return usuario
+
+        return None
+
+
+# =========================================================
+# REPOSITÓRIO DE CATÁLOGO
+# =========================================================
+
+class RepositorioCatalogoMemoria:
+
+    def __init__(self):
+
+        self.restaurantes = {}
+        self.itens = {}
+
+    def salvar_restaurante(
+        self,
+        restaurante
+    ):
+
+        self.restaurantes[
+            restaurante.id
+        ] = restaurante
+
+    def salvar_item(self, item):
+
+        self.itens[item.id] = item
+
+    def listar_restaurantes(self):
+
+        return list(
+            self.restaurantes.values()
+        )
+
+    def listar_cardapio(
+        self,
+        restaurante_id
+    ):
+
+        return [
+            item
+            for item
+            in self.itens.values()
+
+            if item.restaurante_id
+            == restaurante_id
+        ]
+
+    def buscar_item(
+        self,
+        item_id
+    ):
+
+        return self.itens.get(
+            item_id
+        )
+
+    def buscar_restaurantes(
+        self,
+        texto
+    ):
+
+        texto = texto.lower()
+
+        return [
+            restaurante
+
+            for restaurante
+            in self.restaurantes.values()
+
+            if texto
+            in restaurante.nome.lower()
+        ]
+
+    def buscar_produtos(
+        self,
+        texto
+    ):
+
+        texto = texto.lower()
+
+        return [
+            item
+
+            for item
+            in self.itens.values()
+
+            if texto in item.nome.lower()
+        ]
+
+
+# =========================================================
+# REPOSITÓRIO DE PEDIDOS
+# =========================================================
+
+class RepositorioPedidoMemoria:
+
+    def __init__(self):
+
+        self.pedidos = {}
+
+    def salvar(self, pedido):
+
+        self.pedidos[
+            pedido.id
+        ] = pedido
+
+    def buscar(
+        self,
+        pedido_id
+    ):
+
+        return self.pedidos.get(
+            pedido_id
+        )
+
+    def listar_por_usuario(
+        self,
+        usuario_id
+    ):
+
+        return [
+            pedido
+
+            for pedido
+            in self.pedidos.values()
+
+            if pedido.usuario_id
+            == usuario_id
+        ]
+
+    def buscar_por_idempotencia(
+        self,
+        chave
+    ):
+
+        for pedido in (
+            self.pedidos.values()
+        ):
+
+            if (
+                pedido.chave_idempotencia
+                == chave
+            ):
+                return pedido
+
+        return None
+
+
+# =========================================================
+# REPOSITÓRIO DE ENTREGADORES
+# =========================================================
+
+class RepositorioEntregadorMemoria:
+
+    def __init__(self):
+
+        self.entregadores = {}
+
+    def salvar(
+        self,
+        entregador
+    ):
+
+        self.entregadores[
+            entregador.id
+        ] = entregador
+
+    def buscar(
+        self,
+        entregador_id
+    ):
+
+        return self.entregadores.get(
+            entregador_id
+        )
+
+    def listar(self):
+
+        return list(
+            self.entregadores.values()
+        )
+
+
+# =========================================================
+# PROXY
+# =========================================================
 
 class RepositoryProxy:
-    """Proxy de acesso: delega operações ao repositório concreto."""
-    def __init__(self, repository: SQLiteRepository):
-        self._repository = repository
 
-    def __getattr__(self, name):
-        return getattr(self._repository, name)
+    def __init__(
+        self,
+        repository,
+        tentativas=3
+    ):
+
+        self._repository = repository
+        self._tentativas = tentativas
+
+    def __getattr__(self, metodo):
+
+        atributo = getattr(
+            self._repository,
+            metodo
+        )
+
+        if not callable(atributo):
+            return atributo
+
+        def executar(
+            *args,
+            **kwargs
+        ):
+
+            ultimo_erro = None
+
+            for tentativa in range(
+                self._tentativas
+            ):
+
+                try:
+
+                    print(
+                        "[Repository Proxy] "
+                        f"Executando: {metodo}"
+                    )
+
+                    return atributo(
+                        *args,
+                        **kwargs
+                    )
+
+                except ConnectionError as erro:
+
+                    ultimo_erro = erro
+
+                    time.sleep(
+                        0.1 *
+                        (tentativa + 1)
+                    )
+
+            raise ultimo_erro
+
+        return executar

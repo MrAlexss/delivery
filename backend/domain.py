@@ -1,165 +1,131 @@
-"""Entidades de domínio e padrões State, Command e Observer do Delivery."""
-from dataclasses import dataclass, field
-from enum import Enum
-from typing import Callable, Protocol
-from uuid import uuid4
+from __future__ import annotations
 
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .states import EstadoPedido
+    from .observers import ObservadorPedido
+
+
+# =========================================================
+# ENTIDADES DO DOMÍNIO
+# =========================================================
 
 @dataclass
-class Produto:
-    id: int
-    restaurante_id: int
+class Usuario:
+    id: str
     nome: str
-    descricao: str
-    preco: float
-    promocional: bool = False
-    disponivel: bool = True
+    email: str
+    senha_hash: str
+    quantidade_compras: int = 0
 
 
 @dataclass
 class Restaurante:
-    id: int
+    id: str
     nome: str
-    categoria: str
-    endereco: str
-    produtos: list[Produto] = field(default_factory=list)
+
+
+@dataclass
+class ItemCardapio:
+    id: str
+    restaurante_id: str
+    nome: str
+    preco: Decimal
+    promocional: bool = False
+
+
+@dataclass
+class Entregador:
+    id: str
+    nome: str
+    disponivel: bool = True
 
 
 @dataclass
 class ItemPedido:
-    produto_id: int
+    item_id: str
     nome: str
+    preco_unitario: Decimal
     quantidade: int
-    preco_unitario: float
     promocional: bool = False
 
-    @property
-    def subtotal(self) -> float:
-        return self.quantidade * self.preco_unitario
+    def subtotal(self) -> Decimal:
+        return self.preco_unitario * self.quantidade
 
 
-class StatusPedido(str, Enum):
-    RECEBIDO = "Recebido"
-    EM_PREPARO = "Em preparo"
-    PRONTO = "Pronto"
-    EM_ENTREGA = "Em entrega"
-    ENTREGUE = "Entregue"
-    CANCELADO = "Cancelado"
-
-
-class EstadoPedido(Protocol):
-    status: StatusPedido
-    def proximo(self, pedido: "Pedido") -> None: ...
-
-
-class EstadoRecebido:
-    status = StatusPedido.RECEBIDO
-    def proximo(self, pedido: "Pedido") -> None:
-        pedido.estado = EstadoEmPreparo()
-
-
-class EstadoEmPreparo:
-    status = StatusPedido.EM_PREPARO
-    def proximo(self, pedido: "Pedido") -> None:
-        pedido.estado = EstadoPronto()
-
-
-class EstadoPronto:
-    status = StatusPedido.PRONTO
-    def proximo(self, pedido: "Pedido") -> None:
-        pedido.estado = EstadoEmEntrega()
-
-
-class EstadoEmEntrega:
-    status = StatusPedido.EM_ENTREGA
-    def proximo(self, pedido: "Pedido") -> None:
-        pedido.estado = EstadoEntregue()
-
-
-class EstadoEntregue:
-    status = StatusPedido.ENTREGUE
-    def proximo(self, pedido: "Pedido") -> None:
-        raise ValueError("O pedido já foi entregue.")
-
-
-class EstadoCancelado:
-    status = StatusPedido.CANCELADO
-    def proximo(self, pedido: "Pedido") -> None:
-        raise ValueError("Pedido cancelado não pode avançar.")
+@dataclass
+class ResumoPreco:
+    subtotal: Decimal
+    desconto: Decimal
+    frete: Decimal
+    total: Decimal
 
 
 @dataclass
 class Pedido:
-    cliente: str
+    id: str
+    usuario_id: str
+    restaurante_id: str
+
     itens: list[ItemPedido]
-    pagamento: str
-    primeira_compra: bool = False
-    id: str = field(default_factory=lambda: str(uuid4()))
-    estado: EstadoPedido = field(default_factory=EstadoRecebido)
-    taxa_entrega: float = 10.0
-    desconto: float = 0.0
 
-    @property
-    def status(self) -> StatusPedido:
-        return self.estado.status
+    forma_pagamento: str
 
-    @property
-    def subtotal(self) -> float:
-        return sum(item.subtotal for item in self.itens)
+    resumo_preco: ResumoPreco
 
-    @property
-    def total(self) -> float:
-        valor = self.subtotal
-        # Regra: itens promocionais não recebem desconto adicional.
-        elegivel = sum(item.subtotal for item in self.itens if not item.promocional)
-        if self.primeira_compra:
-            self.desconto = elegivel * 0.10
-        elif self.subtotal > 200:
-            self.desconto = elegivel * 0.15
-        else:
-            self.desconto = 0.0
-        frete = 0.0 if self.subtotal > 150 else self.taxa_entrega
-        return max(0.0, valor - self.desconto) + frete
+    chave_idempotencia: str
 
-    def avancar(self) -> None:
-        self.estado.proximo(self)
+    entregador_id: str | None = None
+    avaliacao: int | None = None
 
-    def cancelar(self) -> None:
-        if self.status not in (StatusPedido.RECEBIDO, StatusPedido.EM_PREPARO):
-            raise ValueError("Cancelamento não permitido neste estado.")
-        self.estado = EstadoCancelado()
+    estado: EstadoPedido | None = None
 
+    observadores: list[ObservadorPedido] = field(
+        default_factory=list,
+        repr=False
+    )
 
-class Observador(Protocol):
-    def atualizar(self, evento: str, pedido: Pedido) -> None: ...
+    def __post_init__(self):
 
+        # Import local para evitar dependência circular
+        if self.estado is None:
+            from .states import AguardandoPagamento
 
-class EventDispatcher:
-    """Observer: distribui eventos para observadores registrados."""
-    def __init__(self):
-        self._observadores: list[Observador] = []
+            self.estado = AguardandoPagamento()
 
-    def registrar(self, observador: Observador) -> None:
-        self._observadores.append(observador)
+    def adicionar_observador(self, observador):
 
-    def publicar(self, evento: str, pedido: Pedido) -> None:
-        for observador in self._observadores:
-            observador.atualizar(evento, pedido)
+        if observador not in self.observadores:
+            self.observadores.append(observador)
 
+    def notificar(self, evento: str):
 
-class Notificador:
-    def atualizar(self, evento: str, pedido: Pedido) -> None:
-        print(f"[NOTIFICAÇÃO] {evento} | Pedido {pedido.id} | Status: {pedido.status.value}")
+        for observador in self.observadores:
 
+            try:
+                observador.atualizar(
+                    self,
+                    evento
+                )
 
-class Comando(Protocol):
-    def executar(self) -> Pedido: ...
+            except Exception:
+                # Uma falha na notificação não pode
+                # impedir o processamento do pedido.
+                pass
 
+    def mudar_estado(self, novo_estado):
 
-class ComandoAvancarPedido:
-    def __init__(self, pedido: Pedido):
-        self.pedido = pedido
+        estado_anterior = self.estado.nome
 
-    def executar(self) -> Pedido:
-        self.pedido.avancar()
-        return self.pedido
+        self.estado.mudar_estado(
+            self,
+            novo_estado
+        )
+
+        self.notificar(
+            f"{estado_anterior} -> "
+            f"{novo_estado.nome}"
+        )
